@@ -15,6 +15,7 @@ import '../dashboard/dashboard.css'
 import '../fish/fish.css'
 import '../settings/settings.css'
 import './farm.css'
+import { prettyCrop } from '../plants/api'
 
 // Tanks are drawn to scale from their real volume; beds are shown as full-width
 // fill bars (one per row), so tank scale and bed capacity both read clearly.
@@ -23,7 +24,37 @@ const TANK_GAP = 28
 const TANK_PAD = 28
 const TANK_MAX_ROW = 860
 const TANK_HEIGHT_M = 1.2 // standard assumed tank height for volume→diameter
-export const CROP_COLORS = ['#4f9d3a', '#2fabc6', '#8e5bd0', '#e0803a', '#c0392b', '#1aa5a5', '#c9a227', '#334e9d']
+// One colour per CROP (not per position in a bed), so the same crop reads the same
+// in every bed and the legend can name it. Distinct hues, deliberately no red (red
+// means "alert" elsewhere in the app); cycles only past 10 crops.
+export const CROP_COLORS = ['#4f9d3a', '#2fabc6', '#8e5bd0', '#e0803a', '#c9a227', '#334e9d', '#d6559e', '#7a5c3a', '#5b6b7d', '#0f8b8d']
+
+// Stable crop → colour: start from a hash of the crop code so a crop keeps its
+// colour as others come and go; step past colours already taken by another crop.
+export function assignCropColors(cropTypes: string[]): Map<string, string> {
+  const out = new Map<string, string>()
+  const used = new Set<number>()
+  for (const crop of [...new Set(cropTypes)].sort()) {
+    let h = 0
+    for (let i = 0; i < crop.length; i++) h = (h * 31 + crop.charCodeAt(i)) >>> 0
+    let idx = h % CROP_COLORS.length
+    if (used.size < CROP_COLORS.length) while (used.has(idx)) idx = (idx + 1) % CROP_COLORS.length
+    used.add(idx)
+    out.set(crop, CROP_COLORS[idx])
+  }
+  return out
+}
+
+// What the legend shows: each planted crop with its colour (and plant count).
+export function cropLegend(views: BedView[]): { crop: string; color: string; plants: number }[] {
+  const m = new Map<string, { crop: string; color: string; plants: number }>()
+  for (const v of views) for (const s of v.segments) {
+    const e = m.get(s.batch.crop_type)
+    if (e) e.plants += s.batch.remaining
+    else m.set(s.batch.crop_type, { crop: s.batch.crop_type, color: s.color, plants: s.batch.remaining })
+  }
+  return [...m.values()].sort((a, b) => b.plants - a.plants)
+}
 
 type TankNode = { kind: 'tank'; tank: FishTank; x: number; y: number; d: number }
 export type BedSegment = { batch: Batch; color: string; area: number }
@@ -84,6 +115,9 @@ function batchDensity(batch: Batch, densityByCrop: Map<string, number>): number 
 }
 
 export function buildBedViews(beds: GrowBedConfig[], batches: Batch[], densityByCrop: Map<string, number>): BedView[] {
+  const bedIds = new Set(beds.map((b) => b.id))
+  const cropColor = assignCropColors(batches.filter((b) => b.remaining > 0 && bedIds.has(Number(b.grow_bed_id))).map((b) => b.crop_type))
+  const colorOf = (crop: string) => cropColor.get(crop) ?? CROP_COLORS[0]
   return beds
     .slice()
     .sort((a, b) => (a.bed_number ?? 0) - (b.bed_number ?? 0))
@@ -101,15 +135,15 @@ export function buildBedViews(beds: GrowBedConfig[], batches: Batch[], densityBy
       let usedM2: number
       if (capacity > 0) {
         usedM2 = areaM2 * Math.min(1, planted / capacity)
-        segments = bedBatches.map((batch, i) => ({
+        segments = bedBatches.map((batch) => ({
           batch,
-          color: CROP_COLORS[i % CROP_COLORS.length],
+          color: colorOf(batch.crop_type),
           area: planted > 0 ? usedM2 * (batch.remaining / planted) : 0,
         }))
       } else {
-        segments = bedBatches.map((batch, i) => ({
+        segments = bedBatches.map((batch) => ({
           batch,
-          color: CROP_COLORS[i % CROP_COLORS.length],
+          color: colorOf(batch.crop_type),
           area: batch.remaining / batchDensity(batch, densityByCrop),
         }))
         usedM2 = segments.reduce((a, s) => a + s.area, 0)
@@ -209,7 +243,11 @@ export function FarmLayout() {
             <span className="farm-legend-item"><span className="farm-swatch tank" /> Fish tanks</span>
           ) : (
             <>
-              <span className="farm-legend-item"><span className="farm-swatch planted" /> Planted</span>
+              {cropLegend(bedViews).map((c) => (
+                <span key={c.crop} className="farm-legend-item" title={`${c.plants.toLocaleString()} plants`}>
+                  <span className="farm-swatch" style={{ background: c.color, borderColor: c.color }} /> {prettyCrop(c.crop)}
+                </span>
+              ))}
               <span className="farm-legend-item"><span className="farm-swatch unplanted" /> Empty</span>
             </>
           )}
@@ -274,7 +312,7 @@ export function FarmLayout() {
                           key={i}
                           className="bed-bar-seg"
                           style={{ width: `${Math.max(1, (s.area / bv.areaM2) * 100)}%`, background: s.color }}
-                          title={`${s.batch.crop_type}: ${s.batch.remaining} plants · ${s.area.toFixed(2)} m²`}
+                          title={`${prettyCrop(s.batch.crop_type)}: ${s.batch.remaining} plants · ${s.area.toFixed(2)} m²`}
                         />
                       ))}
                     </div>
@@ -354,7 +392,7 @@ function DetailModal({
           {node.segments.map((s, i) => (
             <li key={i}>
               <span className="farm-batch-dot" style={{ background: s.color }} />
-              <span className="farm-batch-name">{s.batch.crop_type}</span>
+              <span className="farm-batch-name">{prettyCrop(s.batch.crop_type)}</span>
               <b>{s.batch.remaining}</b>
               <span className="farm-batch-acts">
                 <button className="farm-act sm" type="button" onClick={() => onAction({ kind: 'harvest', batch: s.batch })}>Harvest</button>
