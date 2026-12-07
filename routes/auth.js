@@ -7,6 +7,7 @@ const { getDatabase } = require('../database/init-mariadb');
 const { ensureUserFarm } = require('../utils/farms');
 const { sendPasswordResetEmail, sendVerificationEmail } = require('../utils/emailService');
 const { authenticateToken } = require('../middleware/auth');
+const { signUserToken, endAllSessions } = require('../utils/authTokens');
 
 const router = express.Router();
 
@@ -104,13 +105,7 @@ router.post('/google', async (req, res) => {
             user = fresh[0];
         }
 
-        const userRole = user.user_role || 'basic';
-        const subscriptionStatus = user.subscription_status || 'basic';
-        const token = jwt.sign(
-            { userId: user.id, username: user.username, email: user.email, userRole, subscriptionStatus },
-            process.env.JWT_SECRET,
-            { expiresIn: '24h' }
-        );
+        const token = signUserToken(user);
 
         res.json({
             token,
@@ -272,11 +267,7 @@ router.post('/register', async (req, res) => {
             // Create JWT token. Include userRole for parity with the login and
             // verification tokens, so isAdmin works without a re-login. A fresh
             // registration is always a basic user.
-            const token = jwt.sign(
-                { userId, username, email, userRole: 'basic', subscriptionStatus: 'basic' },
-                process.env.JWT_SECRET,
-                { expiresIn: '24h' }
-            );
+            const token = signUserToken({ id: userId, username, email, user_role: 'basic', subscription_status: 'basic', token_version: 0 });
 
             res.status(201).json({
                 message: 'Registration successful!',
@@ -356,17 +347,8 @@ router.post('/login', async (req, res) => {
                 email: user.email
             });
         }
-        // Generate JWT token
-        const token = jwt.sign(
-            { 
-                userId: user.id, 
-                username: user.username,
-                userRole: user.user_role || 'basic',
-                subscriptionStatus: user.subscription_status || 'basic'
-            }, 
-            process.env.JWT_SECRET, 
-            { expiresIn: '7d' }
-        );
+        // Sign-in token (30 days, renewed while in use — see utils/authTokens).
+        const token = signUserToken(user);
 
         res.json({
             message: 'Login successful',
@@ -536,16 +518,7 @@ router.post('/verify-code', async (req, res) => {
         );
 
         // Generate JWT token for automatic login after verification
-        const authToken = jwt.sign(
-            { 
-                userId: user.id, 
-                username: user.username,
-                userRole: user.user_role || 'basic',
-                subscriptionStatus: user.subscription_status || 'basic'
-            }, 
-            process.env.JWT_SECRET, 
-            { expiresIn: '7d' }
-        );
+        const authToken = signUserToken(user);
 
         res.json({ 
             message: 'Email verified successfully! You can now log in to your account.',
@@ -594,16 +567,7 @@ router.post('/verify-email', async (req, res) => {
         await pool.execute('UPDATE users SET email_verified = 1, verification_token = NULL, verification_token_expiry = NULL WHERE id = ?', 
             [user.id]);
         // Generate JWT token for automatic login after verification
-        const authToken = jwt.sign(
-            { 
-                userId: user.id, 
-                username: user.username,
-                userRole: user.user_role || 'basic',
-                subscriptionStatus: user.subscription_status || 'basic'
-            }, 
-            process.env.JWT_SECRET, 
-            { expiresIn: '7d' }
-        );
+        const authToken = signUserToken(user);
 
         res.json({ 
             message: 'Email verified successfully! You can now log in to your account.',
@@ -695,7 +659,6 @@ router.post('/resend-verification', async (req, res) => {
 
 // Reset password with token
 router.post('/reset-password', async (req, res) => {
-    console.log('Password reset endpoint hit:', { method: req.method, url: req.url, body: req.body });
     
     const { token, password } = req.body;
 
@@ -727,6 +690,8 @@ router.post('/reset-password', async (req, res) => {
         // Update password and clear reset token
         await pool.execute('UPDATE users SET password_hash = ?, reset_token = NULL, reset_token_expiry = NULL WHERE id = ?', 
             [passwordHash, user.id]);
+        // A reset means the old password may be compromised: end every session.
+        await endAllSessions(pool, user.id);
         res.json({ message: 'Password has been reset successfully' });
 
     } catch (error) {
@@ -792,6 +757,20 @@ router.post('/check-username', async (req, res) => {
 });
 
 // Get current user info
+// Trade a valid token for a fresh 30-day one, with role/subscription re-read from
+// the database (so a promotion or downgrade reaches the token within a day).
+router.post('/refresh', authenticateToken, async (req, res) => {
+    try {
+        const pool = getDatabase();
+        const [rows] = await pool.execute('SELECT * FROM users WHERE id = ?', [req.user.userId]);
+        if (!rows.length) return res.status(401).json({ error: 'Account not found' });
+        res.json({ token: signUserToken(rows[0]) });
+    } catch (error) {
+        console.error('Token refresh failed:', error);
+        res.status(500).json({ error: 'Could not refresh your session' });
+    }
+});
+
 router.get('/user', authenticateToken, async (req, res) => {
     try {
         const userId = req.user.userId;
@@ -897,7 +876,10 @@ router.put('/password', authenticateToken, async (req, res) => {
 
         const newHash = await bcrypt.hash(newPassword, 10);
         await pool.execute('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, req.user.userId]);
-        res.json({ success: true, message: 'Password updated' });
+        // Sign out every other device; hand this one a fresh token so it stays in.
+        await endAllSessions(pool, req.user.userId);
+        const [fresh] = await pool.execute('SELECT * FROM users WHERE id = ?', [req.user.userId]);
+        res.json({ success: true, message: 'Password updated', token: signUserToken(fresh[0]) });
     } catch (error) {
         console.error('Failed to change password:', error);
         res.status(500).json({ error: 'Failed to change password' });

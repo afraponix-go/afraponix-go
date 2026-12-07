@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { api } from '../../lib/apiClient'
+import { setToken } from '../../lib/token'
 
 // The backend is inconsistent: register/login return camelCase user fields,
 // while GET /auth/user returns snake_case (first_name, user_role, …). Normalize
@@ -114,10 +115,20 @@ export async function updateProfile(firstName: string, lastName: string): Promis
 
 // Change the signed-in user's own password (requires the current one).
 export async function changePassword(currentPassword: string, newPassword: string) {
-  return api('/auth/password', { method: 'PUT', body: { currentPassword, newPassword } })
+  // Changing the password signs out every other device; this one gets a fresh
+  // token back so it stays signed in.
+  const res = await api<{ token?: string }>('/auth/password', { method: 'PUT', body: { currentPassword, newPassword } })
+  if (res?.token) setToken(res.token)
+  return res
 }
 
 // Record that the signed-in user accepted a given terms version.
 export async function acceptTerms(version: string) {
   return api('/auth/accept-terms', { method: 'POST', body: { version } })
+}
+
+// Trade the current token for a fresh 30-day one (server re-reads role etc.).
+export async function refreshSession(): Promise<void> {
+  const res = await api<{ token: string }>('/auth/refresh', { method: 'POST' })
+  if (res?.token) setToken(res.token)
 }

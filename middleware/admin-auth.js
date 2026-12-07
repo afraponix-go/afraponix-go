@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const { getDatabase } = require('../database/init-mariadb');
+const { isTokenCurrent } = require('../utils/authTokens');
 
 // Admin authentication middleware
 const requireAdmin = async (req, res, next) => {
@@ -15,6 +16,9 @@ const requireAdmin = async (req, res, next) => {
 
         // Verify JWT token
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (!(await isTokenCurrent(decoded))) {
+            return res.status(401).json({ success: false, error: 'Your session has ended. Please sign in again.' });
+        }
         req.user = decoded;
 
         // Check if user is admin
@@ -80,6 +84,9 @@ const checkAdminStatus = async (req, res, next) => {
         }
 
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (!(await isTokenCurrent(decoded))) {
+            return res.status(401).json({ success: false, error: 'Your session has ended. Please sign in again.' });
+        }
         const pool = getDatabase();
         
         const [userRows] = await pool.execute(

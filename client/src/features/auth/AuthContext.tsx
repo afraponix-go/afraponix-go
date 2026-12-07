@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { getToken, setToken, clearToken } from '../../lib/token'
+import { getToken, setToken, clearToken, tokenAgeSeconds } from '../../lib/token'
 import { queryClient } from '../../lib/queryClient'
-import { fetchCurrentUser, type User } from './api'
+import { fetchCurrentUser, refreshSession, type User } from './api'
 
 // Anything user-scoped that lives outside React Query and must not leak between
 // accounts in the same browser tab.
@@ -25,6 +25,17 @@ type AuthState = {
 
 const AuthCtx = createContext<AuthState | null>(null)
 
+// Sign-ins last 30 days; renew any token older than a day so people who use the
+// app keep a rolling session and are never logged out mid-week.
+const RENEW_AFTER_S = 24 * 60 * 60
+let renewing: Promise<void> | null = null
+function renewIfStale(): Promise<void> {
+  const age = tokenAgeSeconds()
+  if (age == null || age < RENEW_AFTER_S) return Promise.resolve()
+  if (!renewing) renewing = refreshSession().catch(() => {}).finally(() => { renewing = null })
+  return renewing
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [status, setStatus] = useState<AuthState['status']>('loading')
@@ -41,6 +52,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!active) return
         setUser(u)
         setStatus('authenticated')
+        void renewIfStale()
       })
       .catch(() => {
         if (!active) return
@@ -51,6 +63,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       active = false
     }
   }, [])
+
+  // Also renew when the app/tab comes back into view (phones keep tabs alive for weeks).
+  useEffect(() => {
+    if (status !== 'authenticated') return
+    const onVisible = () => { if (document.visibilityState === 'visible') void renewIfStale() }
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [status])
 
   async function signIn(token: string, u?: User) {
     // Start clean so a new identity can't inherit the previous one's cache or

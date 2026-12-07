@@ -129,6 +129,7 @@ const STEPS = [
   { type: 'sql', file: 'database/migrations/2026-09-crop-reharvest-days.sql', label: 'Crops: re-harvest interval (cut-and-come-again)' },
   { type: 'sql', file: 'database/migrations/2026-11-access-requests.sql', label: 'Access requests (scan a foreign QR → ask the farm admins for access)' },
   { type: 'sql', file: 'database/migrations/2026-11-farm-share-systems.sql', label: 'Farm shares: limit a share to chosen systems' },
+  { type: 'sql', file: 'database/migrations/2026-12-user-token-version.sql', label: 'Users: token_version (end all sessions on password change)' },
 ];
 
 function dbConfig() {

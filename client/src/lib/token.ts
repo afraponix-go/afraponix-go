@@ -26,3 +26,17 @@ export function clearToken(): void {
   localStorage.removeItem(KEY)
   for (const k of LEGACY_KEYS) localStorage.removeItem(k)
 }
+
+// Seconds since the current token was issued (from its `iat` claim), or null if
+// there's no readable token. Used to renew sign-ins before they lapse.
+export function tokenAgeSeconds(): number | null {
+  const t = getToken()
+  if (!t) return null
+  try {
+    const part = t.split('.')[1]
+    const json = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')))
+    return typeof json.iat === 'number' ? Math.floor(Date.now() / 1000) - json.iat : null
+  } catch {
+    return null
+  }
+}
